@@ -24,15 +24,20 @@ spec:
       labels:
         app: postgres
     spec:
-      containers:
-        - name: postgres
+      # Run as the postgres user (uid 70) from the start. The image entrypoint
+      # uses gosu when started as root, and that hangs on this cluster.
+      securityContext:
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+      # Init containers run to completion before the main container starts.
+      initContainers:
+        - name: initdb
           image: postgres:16-alpine
-          ports:
-            - containerPort: 5432
           env:
-            - name: POSTGRES_DB
-              value: dhaba
             - name: POSTGRES_USER
+              value: dhaba
+            - name: POSTGRES_DB
               value: dhaba
             - name: POSTGRES_PASSWORD
               valueFrom:
@@ -41,13 +46,38 @@ spec:
                   key: POSTGRES_PASSWORD
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
+          command:
+            - sh
+            - -ec
+            - |
+              if [ ! -f "$PGDATA/PG_VERSION" ]; then
+                printf '%s' "$POSTGRES_PASSWORD" > /tmp/pw
+                initdb -D "$PGDATA" --username="$POSTGRES_USER" --auth=scram-sha-256 --pwfile=/tmp/pw
+                rm -f /tmp/pw
+              fi
+              if [ ! -f "$PGDATA/.dhaba-db-created" ]; then
+                echo "CREATE DATABASE $POSTGRES_DB OWNER $POSTGRES_USER;" | postgres --single -D "$PGDATA" postgres
+                touch "$PGDATA/.dhaba-db-created"
+              fi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          command: ["postgres", "-D", "/var/lib/postgresql/data/pgdata"]
+          ports:
+            - containerPort: 5432
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
           startupProbe:
             exec:
               command: ["pg_isready", "-U", "dhaba"]
-            failureThreshold: 30
+            failureThreshold: 60
             periodSeconds: 5
           readinessProbe:
             exec:
